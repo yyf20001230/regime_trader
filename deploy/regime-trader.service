@@ -1,0 +1,25 @@
+[Unit]
+Description=Regime Trader live orchestrator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/Regime-trader
+Environment=PATH=/home/ubuntu/Regime-trader/.venv/bin:/usr/local/bin:/usr/bin
+# Paper trading + wait for market open on restart (weekends, overnight)
+ExecStart=/home/ubuntu/Regime-trader/.venv/bin/python main.py live --wait-market-open
+Restart=on-failure
+RestartSec=30
+# Graceful shutdown on instance stop
+KillSignal=SIGTERM
+TimeoutStopSec=120
+
+# Logs: journalctl -u regime-trader -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

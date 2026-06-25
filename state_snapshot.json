@@ -1,0 +1,22 @@
+{
+  "timestamp": "2026-06-02T06:07:50.209056+00:00",
+  "symbols": [
+    "AAA",
+    "BBB"
+  ],
+  "latest_regime": "unknown",
+  "daily_selection": {
+    "trade_date": "2024-06-03",
+    "symbols_to_buy": [],
+    "symbols_to_sell": [],
+    "target_weights": {
+      "AAA": 0.0,
+      "BBB": 0.0
+    },
+    "scores": {
+      "AAA": 0.0,
+      "BBB": 0.0
+    }
+  },
+  "ohlcv": {}
+}
