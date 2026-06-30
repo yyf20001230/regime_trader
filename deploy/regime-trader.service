@@ -1,5 +1,5 @@
 [Unit]
-Description=Regime Trader live orchestrator
+Description=Regime Trader live orchestrator (LIVE — alias for regime-trader-live)
 After=network-online.target
 Wants=network-online.target
 
@@ -9,15 +9,15 @@ User=ubuntu
 Group=ubuntu
 WorkingDirectory=/home/ubuntu/Regime-trader
 Environment=PATH=/home/ubuntu/Regime-trader/.venv/bin:/usr/local/bin:/usr/bin
-# Paper trading + wait for market open on restart (weekends, overnight)
-ExecStart=/home/ubuntu/Regime-trader/.venv/bin/python main.py live --wait-market-open
+ExecStart=/home/ubuntu/Regime-trader/.venv/bin/python main.py live --wait-market-open \
+  --config config/settings.yaml \
+  --env-file .env.live \
+  --snapshot-path state_snapshot_live.json \
+  --dashboard-state-path dashboard_state_live.json
 Restart=on-failure
 RestartSec=30
-# Graceful shutdown on instance stop
 KillSignal=SIGTERM
 TimeoutStopSec=120
-
-# Logs: journalctl -u regime-trader -f
 StandardOutput=journal
 StandardError=journal
 

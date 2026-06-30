@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from pathlib import Path
 
 from core.hmm_engine import RegimeInfo, RegimeState, VolTier
 from core.regime_strategies import (
@@ -293,3 +294,21 @@ def test_config_for_symbol_overrides():
     assert qqq["hmm"]["min_confidence"] == 0.35
     assert qqq["hmm"]["stability_bars"] == 1
     assert config_for_symbol(cfg, "QQQ")["strategy"]["allocation_mode"] == "trend_vol_hybrid"
+
+
+def test_backtest_symbol_output_dir():
+    from core.regime_strategies import backtest_symbol_output_dir
+
+    cfg = {
+        "backtest": {"output_dir": "results"},
+        "strategy": {
+            "allocation_mode": "trend_vol_hybrid",
+            "symbol_overrides": {
+                "TSM": {"allocation_mode": "trend_follow"},
+                "INTC": {"allocation_mode": "tiered"},
+            },
+        },
+    }
+    assert backtest_symbol_output_dir(cfg, "TSM") == Path("results/trend_follow/TSM")
+    assert backtest_symbol_output_dir(cfg, "INTC") == Path("results/tiered/INTC")
+    assert backtest_symbol_output_dir(cfg, "SPY") == Path("results/trend_vol_hybrid/SPY")

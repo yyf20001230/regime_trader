@@ -20,9 +20,10 @@ PAPER_BASE_URL = "https://paper-api.alpaca.markets"
 LIVE_BASE_URL = "https://api.alpaca.markets"
 LIVE_CONFIRM_PHRASE = "YES I UNDERSTAND THE RISKS"
 
-# Load project .env (never commit credentials)
+# Load project .env when credentials were not injected (e.g. systemd EnvironmentFile)
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(_PROJECT_ROOT / ".env")
+if not os.getenv("ALPACA_API_KEY"):
+    load_dotenv(_PROJECT_ROOT / ".env")
 
 
 def _env_bool(name: str, default: bool) -> bool:

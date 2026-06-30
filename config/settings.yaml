@@ -1,11 +1,11 @@
-# Broker Configuration
+# Live trading configuration (see config/settings-paper.yaml for paper mode)
 broker:
-  paper_trading: true
+  paper_trading: false
   # Alpaca market data feed: iex (free tier) | sip | delayed_sip (paid plans)
   data_feed: iex
   # OHLCV adjustment: all (split+dividend) | split | dividend | raw
   price_adjustment: all
-  symbols: [SPY, QQQ, VOO, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD]
+  symbols: [SPY, QQQ, VOO, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD, TSM, INTC]
   timeframe: 1Day
   limit_offset_pct: 0.001       # +/- 0.1% from reference for limit orders
   limit_timeout_seconds: 30
@@ -166,12 +166,36 @@ strategy:
       high_vol_allocation: 0.50
       low_vol_leverage: 1.0
       rebalance_threshold: 0.45
+    # Semi foundry — trend-follow floor beats B&H (2015–2026 backtest)
+    TSM:
+      allocation_mode: trend_follow
+      trend_follow_min_allocation: 1.0
+      trend_follow_ema_period: 200
+      low_vol_leverage: 1.25
+      rebalance_threshold: 0.50
+      hmm:
+        min_confidence: 0.30
+        stability_bars: 1
+        transition_size_mult: 1.0
+    # Legacy semi — tiered full-in beats B&H with loose HMM
+    INTC:
+      allocation_mode: tiered
+      low_vol_allocation: 1.0
+      mid_vol_allocation_trend: 1.0
+      mid_vol_allocation_no_trend: 1.0
+      high_vol_allocation: 0.95
+      low_vol_leverage: 1.25
+      rebalance_threshold: 0.50
+      hmm:
+        min_confidence: 0.30
+        stability_bars: 1
+        transition_size_mult: 1.0
     # Mega-cap (MSFT, AAPL): no override — use global defaults
 
 # Portfolio allocation (live multi-name sizing)
 portfolio:
   # Combined universe (defaults to broker.symbols when omitted)
-  symbols: [SPY, QQQ, VOO, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD]
+  symbols: [SPY, QQQ, VOO, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD, TSM, INTC]
   etf_symbols: [SPY, QQQ, VOO]
   max_exposure: 0.80
   max_single_position: 0.15       # stock per-name cap
@@ -217,7 +241,7 @@ risk:
   weekly_dd_reduce: 0.05
   weekly_dd_halt: 0.07
   max_dd_from_peak: 0.10
-  halt_lock_file: trading_halted.lock
+  halt_lock_file: trading_halted_live.lock
   # Portfolio backtest / live multi-name: tuned for higher Sharpe (scale down in stress, stay invested in calm)
   portfolio_tune:
     enabled: true
@@ -266,3 +290,8 @@ backtest:
 monitoring:
   dashboard_refresh_seconds: 5
   alert_rate_limit_minutes: 15
+  log_dir: logs/live
+  log_max_bytes: 10485760   # 10 MB
+  log_backup_days: 30
+  feed_stale_seconds: 180
+  large_pnl_alert_pct: 0.02

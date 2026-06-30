@@ -60,7 +60,7 @@ def main() -> int:
         print(f"\nAlpaca: connected | equity=${acct.get('equity', 0):,.2f} | market_open={clock.get('is_open')}")
     except Exception as exc:
         print(f"\nWARN — Alpaca check failed: {exc}")
-        print("Ensure .env has APCA_API_KEY_ID and APCA_API_SECRET_KEY")
+        print("Ensure .env has ALPACA_API_KEY and ALPACA_SECRET_KEY")
 
     print("\nReady. Start with dry-run:")
     print("  python main.py live --dry-run --wait-market-open")

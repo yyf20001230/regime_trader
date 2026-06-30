@@ -1,0 +1,298 @@
+# Paper trading configuration (dual-mode EC2: regime-trader-paper.service)
+# Same strategy/universe as settings.yaml; separate Alpaca account via .env.paper
+broker:
+  paper_trading: true
+  # Alpaca market data feed: iex (free tier) | sip | delayed_sip (paid plans)
+  data_feed: iex
+  # OHLCV adjustment: all (split+dividend) | split | dividend | raw
+  price_adjustment: all
+  symbols: [SPY, QQQ, VOO, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD, TSM, INTC]
+  timeframe: 1Day
+  limit_offset_pct: 0.001       # +/- 0.1% from reference for limit orders
+  limit_timeout_seconds: 30
+  retry_market_on_timeout: true
+
+# Hidden Markov Model (HMM) Configuration
+hmm:
+  per_symbol: true          # one HMM pickle per ticker (hmm_models/<experiment>/SPY.pkl)
+  model_dir: hmm_models     # root for per-symbol pickles; use hmm.experiment for subfolders
+  experiment: null          # e.g. baseline_no_vix | vix_zscore_regime (set by experiment scripts)
+  shared_model_path: models/hmm.pkl  # used when per_symbol: false
+  n_candidates: [3, 4, 5, 6, 7]
+  n_init: 10
+  covariance_type: "full"
+  min_train_bars: 504  # minimum 2 years daily bars
+  transition_size_mult: 0.75  # 25% size reduction during unconfirmed transitions
+  stability_bars: 2
+  flicker_window: 20
+  flicker_threshold: 4
+  min_confidence: 0.45
+
+# CBOE VIX (session open) — regime HMM feature when features.use_vix_regime: true
+vix:
+  enabled: true
+  affects_allocation: false   # do not scale position sizes from raw VIX tiers
+  affects_selection: false    # do not weight cross-sectional scores by VIX tiers
+  use_open: true              # VIX at each stock session open (Yahoo ^VIX daily open)
+  alpaca_proxy_symbol: VIXY   # fallback if ^VIX fetch fails
+  proxy_scale: 4.0            # VIXY→approx VIX level when using proxy
+  calm_max: 15                # VIX below → calm market (slight size boost)
+  elevated_min: 20
+  high_min: 25                # user threshold band
+  extreme_min: 30
+  multipliers:
+    calm: 1.05
+    normal: 1.0
+    elevated: 0.92
+    high: 0.80
+    extreme: 0.65
+  max_allocation: 1.0
+
+# Feature engineering (HMM observables)
+features:
+  use_vix_regime: false       # add vix_open_zscore to HMM for regime classification
+  vix_zscore_lookback: 252    # rolling z-score window for VIX open (session open)
+  zscore_lookback: 252
+  zscore_refresh_bars: 5  # re-estimate z-score mean/std every N bars (1 = per-bar rolling)
+
+# Daily cross-sectional symbol selection (top-N by score)
+selection:
+  max_daily_names: 5
+  min_score: 0.05
+  uncertainty_penalty: 0.50
+  exit_score: 0.03
+  sell_on_flat_signal: true
+  weights:
+    confidence: 0.30
+    vol_tier: 0.25
+    trend: 0.20
+    momentum: 0.15
+    allocation: 0.10
+    vix: 0.10                   # calm VIX boosts cross-sectional score
+
+# Trading Strategy Configuration
+strategy:
+  allocation_mode: trend_vol_hybrid  # tiered | trend_vol_hybrid
+  trend_ema_period: 50
+  vol_multiplier_calm: 1.0
+  vol_multiplier_moderate: 0.95
+  vol_multiplier_turbulent: 0.90
+  low_vol_allocation: 1.0
+  mid_vol_allocation_trend: 1.0
+  mid_vol_allocation_no_trend: 0.75
+  high_vol_allocation: 0.75
+  low_vol_leverage: 1.25
+  rebalance_threshold: 0.35
+  uncertainty_size_mult: 0.50
+  # Per-symbol tuning (merged at backtest/live runtime)
+  symbol_overrides:
+    # Index ETFs — full-invest hybrid; per-symbol HMM looseness where needed
+    SPY:
+      allocation_mode: trend_vol_hybrid
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 1.0
+      low_vol_allocation: 1.0
+      low_vol_leverage: 1.25
+      rebalance_threshold: 0.45
+    QQQ:
+      allocation_mode: trend_vol_hybrid
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 1.0
+      low_vol_allocation: 1.0
+      low_vol_leverage: 1.25
+      rebalance_threshold: 0.45
+      hmm:
+        min_confidence: 0.35
+        stability_bars: 1
+        transition_size_mult: 1.0
+    VOO:
+      allocation_mode: trend_vol_hybrid
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 1.0
+      low_vol_allocation: 1.0
+      low_vol_leverage: 1.25
+      rebalance_threshold: 0.45
+      hmm:
+        min_confidence: 0.35
+        stability_bars: 2
+        transition_size_mult: 1.0
+    # High-beta growth / semis — QQQ-style aggressive hybrid
+    NVDA:
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 0.90
+      rebalance_threshold: 0.35
+    AMD:
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 0.90
+      rebalance_threshold: 0.35
+    MU:
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 0.90
+      rebalance_threshold: 0.35
+    META:
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 0.90
+      rebalance_threshold: 0.35
+    GOOGL:
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 0.90
+      rebalance_threshold: 0.35
+    AMZN:
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 0.90
+      rebalance_threshold: 0.35
+    # Extreme vol — defensive hybrid
+    TSLA:
+      vol_multiplier_turbulent: 0.75
+      vol_multiplier_moderate: 0.80
+      mid_vol_allocation_no_trend: 0.50
+      high_vol_allocation: 0.50
+      low_vol_leverage: 1.0
+      rebalance_threshold: 0.45
+    # Semi foundry — trend-follow floor beats B&H (2015–2026 backtest)
+    TSM:
+      allocation_mode: trend_follow
+      trend_follow_min_allocation: 1.0
+      trend_follow_ema_period: 200
+      low_vol_leverage: 1.25
+      rebalance_threshold: 0.50
+      hmm:
+        min_confidence: 0.30
+        stability_bars: 1
+        transition_size_mult: 1.0
+    # Legacy semi — tiered full-in beats B&H with loose HMM
+    INTC:
+      allocation_mode: tiered
+      low_vol_allocation: 1.0
+      mid_vol_allocation_trend: 1.0
+      mid_vol_allocation_no_trend: 1.0
+      high_vol_allocation: 0.95
+      low_vol_leverage: 1.25
+      rebalance_threshold: 0.50
+      hmm:
+        min_confidence: 0.30
+        stability_bars: 1
+        transition_size_mult: 1.0
+    # Mega-cap (MSFT, AAPL): no override — use global defaults
+
+# Portfolio allocation (live multi-name sizing)
+portfolio:
+  # Combined universe (defaults to broker.symbols when omitted)
+  symbols: [SPY, QQQ, VOO, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD, TSM, INTC]
+  etf_symbols: [SPY, QQQ, VOO]
+  max_exposure: 0.80
+  max_single_position: 0.15       # stock per-name cap
+  stock_max_single_position: 0.15
+  reallocation_threshold: 0.03
+  use_strategy_intent: true
+  min_weight: 0.01
+  # Defensive ETF ballast inside the combined portfolio (not a separate backtest)
+  etf_mode:
+    enabled: true
+    max_etf_names: 2              # at most 2 ETFs in daily top-N
+    max_etf_exposure: 0.25        # combined ETF weight cap (25% of equity)
+    max_single_position: 0.10     # per-ETF cap (lower than stocks)
+    score_multiplier: 0.85        # dampen ETF allocation vs stock winners
+    use_strategy_intent: false    # ETFs sized by score only (no leverage intent)
+    min_score: 0.08               # higher bar to add ETF exposure
+    exit_score: 0.02
+
+# Risk Management Configuration
+risk:
+  max_risk_per_trade: 0.01
+  max_exposure: 0.80
+  min_cash_pct: 0.20
+  max_leverage: 1.25
+  default_leverage: 1.0
+  max_single_position: 0.15
+  max_sector_exposure: 0.30
+  max_concurrent: 5
+  max_daily_trades: 20
+  min_position_dollars: 100
+  min_trade_dollars: 100      # live: skip rebalance orders below this notional
+  max_spread_pct: 0.005
+  duplicate_window_seconds: 60
+  correlation_window_days: 60
+  correlation_reduce_threshold: 0.70
+  correlation_reject_threshold: 0.80
+  gap_multiple: 3
+  gap_portfolio_risk_pct: 0.02
+  leverage_position_cap: 3
+  flicker_rate_threshold: 0.20
+  daily_dd_reduce: 0.02
+  daily_dd_halt: 0.03
+  weekly_dd_reduce: 0.05
+  weekly_dd_halt: 0.07
+  max_dd_from_peak: 0.10
+  halt_lock_file: trading_halted_paper.lock
+  # Portfolio backtest / live multi-name: tuned for higher Sharpe (scale down in stress, stay invested in calm)
+  portfolio_tune:
+    enabled: true
+    light_touch_calm: true
+    max_exposure_calm: 0.80
+    max_exposure_stressed: 0.68
+    min_weight_change: 0.05
+    confidence_scaling: true
+    confidence_floor: 0.55
+    uncertainty_multiplier: 0.72
+    flicker_multiplier: 0.82
+    stressed_multiplier: 0.92
+    vol_tier_multipliers:
+      calm: 1.0
+      moderate: 0.97
+      turbulent: 0.75
+    correlation_reduce_threshold: 0.75
+    correlation_reduce_multiplier: 0.90
+    correlation_reject_threshold: 0.88
+    circuit_breaker:
+      daily_dd_reduce: 0.035
+      daily_dd_halt: 0.075
+      weekly_dd_reduce: 0.065
+      weekly_dd_halt: 0.13
+      max_dd_from_peak: 0.22
+      drawdown_reduce_multiplier: 0.82
+
+# Backtesting Configuration
+backtest:
+  slippage_pct: 0.0005
+  initial_capital: 100000
+  commission: 0
+  train_window: 504
+  test_window: 252
+  step_size: 252
+  fill_delay_bars: 1
+  rebalance_threshold: 0.35
+  portfolio_walk_forward: true   # false = single train (faster tuning)
+  use_risk_manager: false        # portfolio-backtest: pass --use-risk-manager to enable
+  use_stop_exits: true           # simulate strategy stop_loss (single + portfolio backtests)
+  risk_free_rate: 0.045
+  output_dir: results
+  stress_crash_sims: 100
+
+# System Monitoring Configuration
+monitoring:
+  dashboard_refresh_seconds: 5
+  alert_rate_limit_minutes: 15
+  log_dir: logs/paper
+  log_max_bytes: 10485760   # 10 MB
+  log_backup_days: 30
+  feed_stale_seconds: 180
+  large_pnl_alert_pct: 0.02

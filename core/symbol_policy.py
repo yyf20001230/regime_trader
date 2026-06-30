@@ -9,7 +9,7 @@ BASELINE_HMM_SYMBOLS = frozenset({"SPY", "VOO", "MSFT", "NVDA", "GOOGL", "AMD"})
 VIX_HMM_SYMBOLS = frozenset({"QQQ", "AAPL", "META", "TSLA"})
 
 # Trend-follow floor (price > EMA200, not CRASH) — laggards vs B&H
-TREND_FOLLOW_SYMBOLS = frozenset({"MU", "TSLA", "META", "AMZN"})
+TREND_FOLLOW_SYMBOLS = frozenset({"MU", "TSLA", "META", "AMZN", "TSM"})
 
 # Wider rebalance band + confirmed-regime + stop simulation
 HIGH_BETA_SYMBOLS = frozenset(

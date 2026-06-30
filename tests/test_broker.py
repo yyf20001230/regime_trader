@@ -71,9 +71,16 @@ def test_get_available_margin(alpaca_client):
 def test_live_requires_confirmation():
     with patch.dict(
         "os.environ",
-        {"ALPACA_API_KEY": "k", "ALPACA_SECRET_KEY": "s", "ALPACA_PAPER": "false"},
+        {
+            "ALPACA_API_KEY": "k",
+            "ALPACA_SECRET_KEY": "s",
+            "ALPACA_PAPER": "false",
+        },
         clear=False,
     ):
+        import os
+
+        os.environ.pop("ALPACA_LIVE_CONFIRMED", None)
         with patch("builtins.input", return_value="no"):
             with pytest.raises(AlpacaClientError):
                 AlpacaClient(paper=False, skip_health_check=True)

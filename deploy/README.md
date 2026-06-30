@@ -29,9 +29,12 @@ chmod +x deploy/sync-to-ec2.sh deploy/ec2-setup.sh
 Copy secrets and trained models separately (never commit `.env`):
 
 ```bash
-scp -i ~/.ssh/regime-trader-ec2.pem .env ubuntu@YOUR_EC2_PUBLIC_DNS:~/Regime-trader/.env
-scp -i ~/.ssh/regime-trader-ec2.pem models/hmm/*.pkl ubuntu@YOUR_EC2_PUBLIC_DNS:~/Regime-trader/models/hmm/
+scp -i ~/.ssh/regime-trader-ec2.pem .env.live ubuntu@YOUR_EC2_PUBLIC_DNS:~/Regime-trader/.env.live
+scp -i ~/.ssh/regime-trader-ec2.pem .env.paper ubuntu@YOUR_EC2_PUBLIC_DNS:~/Regime-trader/.env.paper
+scp -i ~/.ssh/regime-trader-ec2.pem hmm_models/*.pkl ubuntu@YOUR_EC2_PUBLIC_DNS:~/Regime-trader/hmm_models/
 ```
+
+For a single legacy `.env` (live only), copy `.env.live` to `.env` on the server or use `deploy/deploy-all.sh`.
 
 ## 3. Bootstrap on the instance
 
@@ -39,7 +42,8 @@ scp -i ~/.ssh/regime-trader-ec2.pem models/hmm/*.pkl ubuntu@YOUR_EC2_PUBLIC_DNS:
 ssh -i your-key.pem ubuntu@YOUR_EC2_PUBLIC_DNS
 cd ~/Regime-trader
 bash deploy/ec2-setup.sh
-nano .env   # ALPACA_API_KEY, ALPACA_SECRET_KEY, ALPACA_PAPER=true
+nano .env.live   # ALPACA_API_KEY, ALPACA_SECRET_KEY, ALPACA_PAPER=false (live)
+# optional: nano .env.paper  # paper keys, ALPACA_PAPER=true
 source .venv/bin/activate
 python scripts/live_preflight.py
 ```
@@ -135,13 +139,65 @@ sudo journalctl -u regime-trader -f
 
 Stopping the service does **not** stop the EC2 instance — you still pay for compute until you **Stop instance** in the AWS console.
 
-## 5. Going from paper to live
+## 5. Dual paper + live on one EC2 instance
 
-1. Keep `broker.paper_trading: true` in `config/settings.yaml` and `ALPACA_PAPER=true` in `.env` until paper behavior looks correct.
-2. For real money: set paper flags to false, set live Alpaca keys in `.env`, and follow Alpaca’s live account requirements. The broker client requires explicit live confirmation (`ALPACA_LIVE_CONFIRMED` / confirm phrase) — see `broker/alpaca_client.py`.
-3. Restart: `sudo systemctl restart regime-trader`
+Run **two independent bots** on the same server: one systemd unit for your **live** Alpaca account and one for **paper**. Each has its own credentials, config, state snapshot, halt lock, and log directory — they do not share `.env` or `state_snapshot.json`.
 
-## 6. Updates
+| Unit | Config | Env file | State |
+|------|--------|----------|-------|
+| `regime-trader-live.service` | `config/settings.yaml` | `.env.live` | `state_snapshot_live.json`, `dashboard_state_live.json` |
+| `regime-trader-paper.service` | `config/settings-paper.yaml` | `.env.paper` | `state_snapshot_paper.json`, `dashboard_state_paper.json` |
+| `regime-trader.service` | *(alias → live)* | `.env.live` | same as live |
+
+**Local setup** (before first dual deploy):
+
+```bash
+cp .env.example .env.live    # live Alpaca keys, ALPACA_PAPER=false, ALPACA_LIVE_CONFIRMED=true
+cp .env.example .env.paper     # paper keys, ALPACA_PAPER=true
+```
+
+Copy both env files to EC2:
+
+```bash
+scp -i ~/.ssh/regime-trader-ec2.pem .env.live ubuntu@YOUR_HOST:~/Regime-trader/.env.live
+scp -i ~/.ssh/regime-trader-ec2.pem .env.paper ubuntu@YOUR_HOST:~/Regime-trader/.env.paper
+```
+
+**Install both units** (on EC2, after code sync):
+
+```bash
+cd ~/Regime-trader
+bash deploy/install-dual-services.sh          # install + enable, do not start
+START=1 bash deploy/install-dual-services.sh  # install + start/restart both
+```
+
+**Manage separately:**
+
+```bash
+sudo systemctl status regime-trader-live regime-trader-paper
+sudo systemctl restart regime-trader-live
+sudo systemctl stop regime-trader-paper
+sudo journalctl -u regime-trader-paper -f
+sudo journalctl -u regime-trader-live -f
+```
+
+Halt trading for one mode only:
+
+```bash
+touch ~/Regime-trader/trading_halted_live.lock    # live only
+touch ~/Regime-trader/trading_halted_paper.lock   # paper only
+```
+
+`deploy/deploy-all.sh` still installs the single **live** alias unit (`regime-trader.service`) for backward compatibility. Switch to dual units with `install-dual-services.sh` when ready.
+
+## 6. Going from paper to live
+
+1. Use **dual mode**: keep paper on `regime-trader-paper` with `.env.paper` / `settings-paper.yaml`, and live on `regime-trader-live` with `.env.live` / `settings.yaml`.
+2. **Single-file mode**: keep `broker.paper_trading: true` in config and `ALPACA_PAPER=true` in `.env` until paper behavior looks correct.
+3. For real money: set paper flags to false, set live Alpaca keys in `.env.live` (or `.env`), and follow Alpaca’s live account requirements. The broker client requires explicit live confirmation (`ALPACA_LIVE_CONFIRMED` / confirm phrase) — see `broker/alpaca_client.py`.
+4. Restart: `sudo systemctl restart regime-trader-live` (or `regime-trader` alias)
+
+## 7. Updates
 
 After local changes:
 
@@ -154,7 +210,7 @@ ssh ubuntu@YOUR_HOST 'cd ~/Regime-trader && source .venv/bin/activate && pip ins
 
 | Issue | Fix |
 |-------|-----|
-| Preflight HMM MISSING | `train-only` or `scp` `models/hmm/*.pkl` |
+| Preflight HMM MISSING | `train-only` or `scp` pickles to `hmm_models/` |
 | Alpaca auth error | Check `.env` keys; paper vs live URL must match `ALPACA_PAPER` |
 | Process exits when market closed | Use `--wait-market-open` (default in systemd unit) |
 | Instance time wrong | `sudo timedatectl set-timezone America/New_York` |

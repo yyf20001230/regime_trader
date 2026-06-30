@@ -103,9 +103,10 @@ def test_refresh_daily_selection_picks_top_two(config):
 def test_on_bar_close_skips_non_selected(config):
     orch = LiveOrchestrator(config, ["AAA", "BBB"], dry_run=True)
     orch._allowed_symbols = {"AAA"}
-    orch._selection_date = date.today()
+    orch._selection_date = date(2024, 6, 3)
     orch._daily_selection = MagicMock()
     orch._daily_selection.candidates = []
+    orch.positions.refresh = MagicMock()
 
     with patch.object(orch, "_append_bar", return_value=_ohlcv()) as mock_append:
         with patch.object(orch, "_execute_trade_for_symbol") as mock_exec:

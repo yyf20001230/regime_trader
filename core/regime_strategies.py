@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 from typing import Any, ClassVar, Optional
 
 import numpy as np
@@ -736,3 +737,29 @@ def config_for_symbol(config: dict[str, Any], symbol: str) -> dict[str, Any]:
             "rebalance_threshold"
         ]
     return merged
+
+
+def allocation_mode_for_symbol(config: dict[str, Any], symbol: str) -> str:
+    """Effective strategy.allocation_mode for a symbol (after symbol_overrides)."""
+    sym_cfg = config_for_symbol(config, symbol)
+    return str(sym_cfg.get("strategy", {}).get("allocation_mode", "tiered"))
+
+
+def backtest_symbol_output_dir(
+    config: dict[str, Any],
+    symbol: str,
+    output_base: Path | str | None = None,
+) -> Path:
+    """Path for single-symbol backtest artifacts: results/<mode>/<SYMBOL>/.
+
+    When hmm.experiment or backtest.experiment is set, inserts experiment first:
+    results/<experiment>/<mode>/<SYMBOL>/.
+    """
+    base = Path(output_base or config.get("backtest", {}).get("output_dir", "results"))
+    experiment = config.get("backtest", {}).get("experiment") or config.get("hmm", {}).get(
+        "experiment"
+    )
+    if experiment:
+        base = base / str(experiment)
+    mode = allocation_mode_for_symbol(config, symbol)
+    return base / mode / symbol.upper()

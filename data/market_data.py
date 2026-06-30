@@ -77,6 +77,7 @@ class MarketDataProvider:
         self._data_stream: Any = None
         self._stream_thread: threading.Thread | None = None
         self._running = False
+        self._last_event_at: datetime | None = None
 
     def _data_client(self) -> Any:
         self.client._ensure_clients()
@@ -238,6 +239,17 @@ class MarketDataProvider:
         self._data_stream.subscribe_quotes(handler, *symbols)
         logger.info("Subscribed quotes for %s", symbols)
 
+    def record_event(self) -> None:
+        """Mark the data feed as alive (bar/quote received)."""
+        self._last_event_at = datetime.now(timezone.utc)
+
+    def is_feed_healthy(self, max_stale_seconds: int = 180) -> bool:
+        """Return False if no stream event arrived within max_stale_seconds."""
+        if self._last_event_at is None:
+            return False
+        age = (datetime.now(timezone.utc) - self._last_event_at).total_seconds()
+        return age <= max_stale_seconds
+
     def stop_stream(self) -> None:
         if self._data_stream and self._running:
             try:
@@ -281,6 +293,7 @@ class MarketDataProvider:
                 self._latest_bars[sym] = data
                 if sym in self._cache:
                     self._append_bar(sym, data)
+            self.record_event()
             callback(data)
 
         return handler
@@ -296,6 +309,7 @@ class MarketDataProvider:
                     "bid": data["bid"],
                     "ask": data["ask"],
                 }
+            self.record_event()
             callback(data)
 
         return handler

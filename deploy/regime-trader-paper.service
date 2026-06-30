@@ -1,0 +1,25 @@
+[Unit]
+Description=Regime Trader live orchestrator (PAPER Alpaca account)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/Regime-trader
+Environment=PATH=/home/ubuntu/Regime-trader/.venv/bin:/usr/local/bin:/usr/bin
+ExecStart=/home/ubuntu/Regime-trader/.venv/bin/python main.py live --wait-market-open \
+  --config config/settings-paper.yaml \
+  --env-file .env.paper \
+  --snapshot-path state_snapshot_paper.json \
+  --dashboard-state-path dashboard_state_paper.json
+Restart=on-failure
+RestartSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=120
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

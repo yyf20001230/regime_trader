@@ -34,5 +34,13 @@ htmlcov/
 *.log
 .DS_Store
 .env
+.env.paper
+.env.live
 .env.example
 results/
+models/
+hmm_models/*.pkl
+logs/
+state_snapshot*.json
+dashboard_state*.json
+trading_halted*.lock

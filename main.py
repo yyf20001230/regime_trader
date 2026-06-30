@@ -16,13 +16,15 @@ from typing import Any
 
 import pandas as pd
 import yaml
-from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-load_dotenv(ROOT / ".env")
+from core.env_loader import bootstrap_env
+
+if "pytest" not in sys.modules:
+    bootstrap_env(ROOT)
 
 from backtest.backtester import Backtester
 from backtest.data_loader import load_ohlcv
@@ -34,15 +36,15 @@ from broker.position_tracker import PositionTracker
 from core.hmm_engine import HMMEngine, RegimeState, resolve_hmm_model_path
 from core.portfolio_allocator import PortfolioAllocator
 from core.portfolio_universe import combined_universe
-from core.regime_strategies import StrategyOrchestrator, config_for_symbol
+from core.regime_strategies import StrategyOrchestrator, backtest_symbol_output_dir, config_for_symbol
 from core.signal_generator import SignalGenerator
 from core.risk_manager import RiskManager
 from core.symbol_selector import DailySelection, ScoredCandidate, SymbolSelector
 from data.feature_engineering import FeatureEngineer, recommended_history_calendar_days
 from data.market_data import MarketDataProvider
 from monitoring.alerts import AlertManager
-from monitoring.dashboard import Dashboard
-from monitoring.logger import setup_logger
+from monitoring.dashboard import Dashboard, DashboardState
+from monitoring.logger import log_regime, log_trade, setup_logger, update_log_context
 
 
 def load_config(path: Path | None = None) -> dict:
@@ -62,7 +64,7 @@ def run_backtest(
     *,
     use_risk_manager: bool | None = None,
 ) -> None:
-    logger = setup_logger()
+    logger = setup_logger(config=config)
     bt_cfg = config.setdefault("backtest", {})
     if use_risk_manager is not None:
         bt_cfg["use_risk_manager"] = use_risk_manager
@@ -90,7 +92,7 @@ def run_backtest(
         if compare:
             benchmarks = analyzer.run_benchmarks(ohlcv, result, config)
 
-        sym_dir = out_base / symbol
+        sym_dir = backtest_symbol_output_dir(config, symbol, out_base)
         analyzer.save_outputs(result, metrics, sym_dir, benchmarks)
         analyzer.print_report(metrics, benchmarks)
 
@@ -111,7 +113,7 @@ def run_portfolio_backtest(
 ) -> None:
     from backtest.portfolio_backtester import PortfolioBacktester, equal_weight_benchmark
 
-    logger = setup_logger()
+    logger = setup_logger(config=config)
     bt_cfg = config.setdefault("backtest", {})
     if use_risk_manager is not None:
         bt_cfg["use_risk_manager"] = use_risk_manager
@@ -194,7 +196,7 @@ def run_stress_test(
     from rich.console import Console
     from rich.table import Table
 
-    logger = setup_logger()
+    logger = setup_logger(config=config)
     console = Console()
     tester = StressTester(config)
 
@@ -239,6 +241,7 @@ class LiveOrchestrator:
         bar_timeframe: str = "5Min",
         model_path: Path | None = None,
         snapshot_path: Path | None = None,
+        dashboard_path: Path | None = None,
     ) -> None:
         self.config = config
         self.symbols = symbols
@@ -247,10 +250,17 @@ class LiveOrchestrator:
         self.bar_timeframe = bar_timeframe
         self.model_path_override = model_path
         self.snapshot_path = snapshot_path or (ROOT / "state_snapshot.json")
+        self._dashboard_path = dashboard_path or (ROOT / "dashboard_state.json")
         self._per_symbol_hmm = bool(config.get("hmm", {}).get("per_symbol", True))
 
-        self.logger = setup_logger()
+        self.logger = setup_logger(config=config)
         self.alerts = AlertManager(config)
+        self._dashboard_refresh = float(
+            config.get("monitoring", {}).get("dashboard_refresh_seconds", 5)
+        )
+        self._feed_stale_seconds = int(
+            config.get("monitoring", {}).get("feed_stale_seconds", 180)
+        )
 
         self.client = AlpacaClient.from_config(config)
         self.risk = RiskManager(config)
@@ -267,6 +277,13 @@ class LiveOrchestrator:
         self._stop = False
         self._signals: list[dict[str, Any]] = []
         self._latest_regime: str = "unknown"
+        self._previous_regime: str = "unknown"
+        self._regime_probability: float = 0.0
+        self._regime_stability_bars: int = 0
+        self._api_latency_ms: float = 0.0
+        self._signals_paused: bool = False
+        self._feed_was_healthy: bool = True
+        self._last_dashboard_refresh: float = 0.0
         self._bar_queue: Queue[dict[str, Any]] = Queue()
         self._minute_cache: dict[str, pd.DataFrame] = {}
         self._ohlcv: dict[str, pd.DataFrame] = {}
@@ -282,6 +299,9 @@ class LiveOrchestrator:
     # ------------------------------- lifecycle
     def startup(self) -> None:
         acct = self.client.get_account()
+        equity = float(acct.get("equity", 0.0))
+        self.risk.circuit_breaker.update(equity, hmm_regime=self._latest_regime)
+        self._update_log_context(acct)
         self.logger.info(
             "Connected | mode=%s equity=%.2f buying_power=%.2f status=%s",
             "paper" if self.client.paper else "LIVE",
@@ -291,6 +311,7 @@ class LiveOrchestrator:
         )
 
         if not self._wait_for_market_open_if_needed():
+            self._refresh_dashboard_state(force=True)
             return
 
         # Sync positions + seed risk state.
@@ -311,7 +332,24 @@ class LiveOrchestrator:
         self._refresh_daily_selection(date.today())
 
         self._print_system_state()
+        self._refresh_dashboard_state(force=True)
         self.logger.info("System online")
+
+    def _update_log_context(self, account: dict[str, Any] | None = None) -> None:
+        acct = account or self.client.get_account()
+        pos = self.positions.summary()
+        day_start = getattr(self.positions, "_day_start_equity", 0.0) or 0.0
+        equity = float(acct.get("equity", 0.0))
+        daily_pnl = equity - day_start if day_start > 0 else 0.0
+        update_log_context(
+            regime=self._latest_regime,
+            probability=self._regime_probability,
+            equity=equity,
+            positions=int(pos.get("open_positions", 0)),
+            daily_pnl=daily_pnl,
+        )
+        if day_start > 0:
+            self.alerts.large_pnl((equity - day_start) / day_start)
 
     def run_forever(self) -> None:
         try:
@@ -387,6 +425,7 @@ class LiveOrchestrator:
             return False
         self.logger.warning("%s — waiting for open", msg)
         while not self._stop:
+            self._refresh_dashboard_state(force=True)
             clock = self.client.get_clock()
             if clock.get("is_open"):
                 return True
@@ -498,6 +537,7 @@ class LiveOrchestrator:
 
         self._last_weekly_train = now
         self._activate_hmm(targets[0])
+        self.alerts.hmm_retrained(", ".join(targets))
 
     def _start_feeds(self) -> None:
         # Quotes for spread checks (risk layer).
@@ -654,8 +694,13 @@ class LiveOrchestrator:
                 consecutive_bars=0,
             )
 
+        self._regime_probability = float(regime_state.probability)
+        self._regime_stability_bars = int(regime_state.consecutive_bars)
+
         flicker_changes = self.signal_gen.hmm.get_regime_flicker_rate()
         flicker_rate = flicker_changes / max(1, self.signal_gen.hmm.flicker_window)
+        if flicker_rate >= self.risk.flicker_rate_threshold:
+            self.alerts.flicker_exceeded(flicker_rate, self.risk.flicker_rate_threshold)
         uncertainty = (
             (not regime_state.is_confirmed)
             or regime_state.is_flickering
@@ -759,8 +804,19 @@ class LiveOrchestrator:
         if selection.selected_symbols:
             top = selection.candidates[0]
             if top.regime_state:
-                self._latest_regime = top.regime_state.label
-                self.positions.set_regime(top.regime_state.label)
+                new_regime = top.regime_state.label
+                self.alerts.regime_change(self._previous_regime, new_regime)
+                if self._previous_regime != new_regime:
+                    log_regime(
+                        self.logger,
+                        f"Regime change {self._previous_regime} -> {new_regime}",
+                        symbol=top.symbol,
+                    )
+                self._previous_regime = self._latest_regime
+                self._latest_regime = new_regime
+                self._regime_probability = float(top.regime_state.probability)
+                self._regime_stability_bars = int(top.regime_state.consecutive_bars)
+                self.positions.set_regime(new_regime)
 
         for sym in selection.symbols_to_sell:
             self._flatten_symbol(sym, reason="selection_exit")
@@ -860,6 +916,14 @@ class LiveOrchestrator:
             )
             return
 
+        if decision.modifications:
+            self.logger.info(
+                "Signal modified | %s modifications=%s score=%.3f",
+                sym,
+                decision.modifications,
+                candidate.score,
+            )
+
         sig = decision.modified_signal
         assert sig is not None
         target_weight = float(sig.position_size_pct)
@@ -897,8 +961,11 @@ class LiveOrchestrator:
         cb = portfolio_state.circuit_breaker_status
         if cb.close_all_positions:
             self.logger.warning("Circuit breaker requires closing all positions")
+            self.alerts.circuit_breaker("close_all_positions")
             self.executor.close_all_positions(cancel_orders=True)
             return
+        if cb.trading_halted:
+            self.alerts.circuit_breaker("trading_halted")
 
         result = self.executor.submit_target_weight_order(
             sym,
@@ -910,6 +977,12 @@ class LiveOrchestrator:
             risk_decision=decision,
         )
         if result is not None:
+            log_trade(
+                self.logger,
+                f"Order submitted | {sym} side={result.side} qty={result.qty}",
+                symbol=sym,
+                action=result.side,
+            )
             self.risk.record_trade(sym, "buy" if result.side == "buy" else "sell")
             if sig.stop_loss and pos:
                 if pos.stop_level is None:
@@ -920,6 +993,118 @@ class LiveOrchestrator:
                     )
                     pos.stop_level = sig.stop_loss
 
+    def _check_feed_health(self) -> bool:
+        healthy = self.data.is_feed_healthy(self._feed_stale_seconds)
+        if not healthy and self._feed_was_healthy:
+            self._signals_paused = True
+            self.alerts.data_feed_down()
+            self.logger.warning("Data feed stale — pausing new signals (stops remain active)")
+        elif healthy and not self._feed_was_healthy:
+            self._signals_paused = False
+            self.logger.info("Data feed restored — resuming signals")
+        self._feed_was_healthy = healthy
+        return healthy
+
+    def _refresh_dashboard_state(self, *, force: bool = False) -> None:
+        now = time.time()
+        if not force and now - self._last_dashboard_refresh < self._dashboard_refresh:
+            return
+        self._last_dashboard_refresh = now
+
+        try:
+            t0 = time.perf_counter()
+            acct = self.client.get_account()
+            self._api_latency_ms = (time.perf_counter() - t0) * 1000
+        except AlpacaClientError as e:
+            self.alerts.api_lost(str(e))
+            self._api_latency_ms = 0.0
+            acct = {"equity": 0.0, "cash": 0.0}
+
+        pos_summary = self.positions.summary()
+        day_start = getattr(self.positions, "_day_start_equity", 0.0) or 0.0
+        equity = float(acct.get("equity", 0.0))
+        daily_pnl = equity - day_start if day_start > 0 else 0.0
+        daily_pnl_pct = daily_pnl / day_start if day_start > 0 else 0.0
+        cb = self.risk.circuit_breaker.check()
+
+        hmm_age_days = 0.0
+        if self._last_weekly_train:
+            hmm_age_days = (
+                datetime.now(timezone.utc) - self._last_weekly_train
+            ).total_seconds() / 86400
+
+        positions = []
+        for sym, pos in self.positions.positions.items():
+            pl_pct = (
+                (pos.current_price - pos.avg_entry) / pos.avg_entry * 100
+                if pos.avg_entry > 0
+                else 0.0
+            )
+            hours = pos.holding_period_days * 24
+            positions.append(
+                {
+                    "symbol": sym,
+                    "qty": pos.qty,
+                    "price": pos.current_price,
+                    "pl_pct": pl_pct,
+                    "stop": pos.stop_level or 0.0,
+                    "holding_hours": hours,
+                }
+            )
+
+        signals = [
+            {
+                "time": datetime.now(timezone.utc).strftime("%H:%M"),
+                "symbol": s.get("symbol", ""),
+                "action": s.get("action", ""),
+                "detail": (
+                    f"target={s.get('target_weight', 0):.0%}"
+                    if s.get("target_weight") is not None
+                    else f"score={s.get('score', 0):.3f}"
+                ),
+            }
+            for s in self._signals[:5]
+        ]
+
+        state = DashboardState(
+            regime=self._latest_regime,
+            regime_probability=self._regime_probability,
+            stability_bars=self._regime_stability_bars,
+            flicker_count=self.signal_gen.hmm.get_regime_flicker_rate()
+            if self.signal_gen.hmm
+            else 0,
+            flicker_window=self.signal_gen.hmm.flicker_window
+            if self.signal_gen.hmm
+            else 20,
+            equity=equity,
+            daily_pnl=daily_pnl,
+            daily_pnl_pct=daily_pnl_pct,
+            allocation_pct=float(pos_summary.get("exposure", 0.0)),
+            leverage=float(self.config.get("risk", {}).get("max_leverage", 1.0)),
+            positions=positions,
+            signals=signals,
+            daily_dd_pct=abs(min(0.0, daily_pnl_pct)),
+            daily_dd_limit=float(
+                self.config.get("risk", {}).get("circuit_breaker", {}).get(
+                    "daily_dd_halt", 0.03
+                )
+            ),
+            peak_dd_pct=abs(float(getattr(cb, "drawdown_from_peak_pct", 0.0) or 0.0)),
+            peak_dd_limit=float(
+                self.config.get("risk", {}).get("circuit_breaker", {}).get(
+                    "max_dd_from_peak", 0.10
+                )
+            ),
+            data_ok=self.data.is_feed_healthy(self._feed_stale_seconds),
+            api_ok=self._api_latency_ms > 0,
+            api_latency_ms=self._api_latency_ms,
+            hmm_age_days=hmm_age_days,
+            paper=bool(self.config.get("broker", {}).get("paper_trading", True)),
+            signals_paused=self._signals_paused,
+        )
+        Dashboard.save_state(self._dashboard_path, state)
+        self._update_log_context(acct)
+
     # ------------------------------- per-bar processing
     def _on_bar_close(self, bar: dict[str, Any]) -> None:
         sym = str(bar["symbol"])
@@ -927,11 +1112,13 @@ class LiveOrchestrator:
         trade_date = ts.date()
 
         df = self._append_bar(sym, bar)
+        self._check_feed_health()
+        self._refresh_dashboard_state()
 
         if self._selection_date != trade_date:
             self._refresh_daily_selection(trade_date)
 
-        if sym not in self._allowed_symbols:
+        if self._signals_paused or sym not in self._allowed_symbols:
             return
 
         price = float(bar["close"])
@@ -1034,17 +1221,78 @@ class LiveOrchestrator:
             pass
 
 
-def run_dashboard(config: dict) -> None:
-    logger = setup_logger()
+def run_dashboard(
+    config: dict,
+    *,
+    dashboard_state_path: Path | None = None,
+) -> None:
+    logger = setup_logger(config=config)
     client = AlpacaClient.from_config(config)
     positions = PositionTracker(client, config=config)
     refresh = config.get("monitoring", {}).get("dashboard_refresh_seconds", 5)
+    state_path = dashboard_state_path or (ROOT / "dashboard_state.json")
+    risk_cfg = config.get("risk", {})
+    cb_cfg = risk_cfg.get("circuit_breaker", {})
 
-    def data_fn():
-        account = client.get_account()
-        pos = positions.refresh()
-        pos_dict = {s: {"qty": p.qty, "weight": p.weight} for s, p in pos.items()}
-        return account, pos_dict, [], "unknown"
+    def data_fn() -> DashboardState:
+        cached = Dashboard.load_state(state_path)
+        try:
+            t0 = time.perf_counter()
+            account = client.get_account()
+            latency = (time.perf_counter() - t0) * 1000
+        except AlpacaClientError:
+            account = {"equity": 0.0, "cash": 0.0}
+            latency = 0.0
+
+        pos_map = positions.refresh()
+        day_start = getattr(positions, "_day_start_equity", 0.0) or 0.0
+        equity = float(account.get("equity", 0.0))
+        daily_pnl = equity - day_start if day_start > 0 else 0.0
+        daily_pnl_pct = daily_pnl / day_start if day_start > 0 else 0.0
+
+        live_positions = []
+        for sym, pos in pos_map.items():
+            pl_pct = (
+                (pos.current_price - pos.avg_entry) / pos.avg_entry * 100
+                if pos.avg_entry > 0
+                else 0.0
+            )
+            live_positions.append(
+                {
+                    "symbol": sym,
+                    "qty": pos.qty,
+                    "price": pos.current_price,
+                    "pl_pct": pl_pct,
+                    "stop": pos.stop_level or 0.0,
+                    "holding_hours": pos.holding_period_days * 24,
+                }
+            )
+
+        if cached is not None:
+            cached.equity = equity
+            cached.daily_pnl = daily_pnl
+            cached.daily_pnl_pct = daily_pnl_pct
+            cached.positions = live_positions or cached.positions
+            cached.api_latency_ms = latency
+            cached.api_ok = latency > 0
+            cached.paper = bool(config.get("broker", {}).get("paper_trading", True))
+            return cached
+
+        return DashboardState(
+            regime="unknown",
+            equity=equity,
+            daily_pnl=daily_pnl,
+            daily_pnl_pct=daily_pnl_pct,
+            allocation_pct=sum(abs(p.weight) for p in pos_map.values()),
+            leverage=float(risk_cfg.get("max_leverage", 1.0)),
+            positions=live_positions,
+            daily_dd_pct=abs(min(0.0, daily_pnl_pct)),
+            daily_dd_limit=float(cb_cfg.get("daily_dd_halt", 0.03)),
+            peak_dd_limit=float(cb_cfg.get("max_dd_from_peak", 0.10)),
+            api_latency_ms=latency,
+            api_ok=latency > 0,
+            paper=bool(config.get("broker", {}).get("paper_trading", True)),
+        )
 
     logger.info("Starting dashboard (Ctrl+C to stop)")
     Dashboard(refresh_seconds=refresh).run_live(data_fn)
@@ -1073,7 +1321,7 @@ def _train_symbol_hmm(
 
 
 def run_train_only(config: dict, symbols: list[str], model_path: Path | None = None) -> None:
-    logger = setup_logger()
+    logger = setup_logger(config=config)
     client = AlpacaClient.from_config(config)
     data = MarketDataProvider(client, config)
     fe = FeatureEngineer(config=config)
@@ -1150,6 +1398,24 @@ def main() -> None:
         help="Backtest results directory (default: backtest.output_dir in config)",
     )
     parser.add_argument("--config", type=Path, default=None, help="Settings YAML path")
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        help="Alpaca credentials .env (default: .env or REGIME_TRADER_ENV_FILE)",
+    )
+    parser.add_argument(
+        "--snapshot-path",
+        type=Path,
+        default=None,
+        help="Live state snapshot JSON (default: state_snapshot.json)",
+    )
+    parser.add_argument(
+        "--dashboard-state-path",
+        type=Path,
+        default=None,
+        help="Dashboard state JSON (default: dashboard_state.json)",
+    )
     parser.add_argument("--csv", type=Path, default=None, help="OHLCV CSV path")
     parser.add_argument(
         "--portfolio-label",
@@ -1215,6 +1481,8 @@ def main() -> None:
             wait_if_closed=args.wait_market_open,
             bar_timeframe=args.bar_timeframe,
             model_path=args.model_path,
+            snapshot_path=args.snapshot_path,
+            dashboard_path=args.dashboard_state_path,
         )
 
         def _sig_handler(_sig, _frame):
@@ -1225,7 +1493,7 @@ def main() -> None:
         os_signal.signal(os_signal.SIGTERM, _sig_handler)
         orchestrator.run_forever()
     elif args.mode == "dashboard":
-        run_dashboard(config)
+        run_dashboard(config, dashboard_state_path=args.dashboard_state_path)
     elif args.mode == "train-only":
         run_train_only(config, symbols, model_path=args.model_path)
 

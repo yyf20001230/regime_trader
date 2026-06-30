@@ -31,7 +31,7 @@ from backtest.backtester import Backtester
 from backtest.data_loader import load_ohlcv
 from backtest.performance import PerformanceAnalyzer
 from core.hmm_engine import resolve_hmm_model_path
-from core.regime_strategies import config_for_symbol
+from core.regime_strategies import config_for_symbol, backtest_symbol_output_dir
 from data.feature_engineering import FeatureEngineer, recommended_history_calendar_days
 from data.vix_data import clear_vix_cache
 from main import _train_symbol_hmm, load_config, setup_logger
@@ -127,7 +127,7 @@ def backtest_all(
                 symbol_config,
                 n_random_seeds=random_benchmark_seeds,
             )
-        sym_dir = out_base / sym
+        sym_dir = backtest_symbol_output_dir(symbol_config, sym, out_base)
         analyzer.save_outputs(result, metrics, sym_dir, benchmarks=benchmarks)
         row: dict = {
             "experiment": experiment,

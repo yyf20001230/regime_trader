@@ -30,6 +30,8 @@ RSYNC_SSH=(ssh -i "${KEY}" -o StrictHostKeyChecking=accept-new)
 rsync -avz --delete -e "${RSYNC_SSH[*]}" \
   --exclude '.venv/' \
   --exclude '.env' \
+  --exclude '.env.paper' \
+  --exclude '.env.live' \
   --exclude '*.pem' \
   --exclude 'deploy/keys/' \
   --exclude '.git/' \
@@ -39,12 +41,19 @@ rsync -avz --delete -e "${RSYNC_SSH[*]}" \
   --exclude '*.log' \
   --exclude '.DS_Store' \
   --exclude 'state_snapshot.json' \
+  --exclude 'state_snapshot_live.json' \
+  --exclude 'state_snapshot_paper.json' \
+  --exclude 'dashboard_state_live.json' \
+  --exclude 'dashboard_state_paper.json' \
   --exclude 'trading_halted.lock' \
+  --exclude 'trading_halted_live.lock' \
+  --exclude 'trading_halted_paper.lock' \
   "$ROOT/" "${REMOTE}:~/${REMOTE_DIR}/"
 
 echo ""
 echo "Synced to ${REMOTE}:~/${REMOTE_DIR}/"
 echo "On EC2: cd ~/${REMOTE_DIR} && bash deploy/ec2-setup.sh"
 echo "Secrets:"
-echo "  scp -i ${KEY} .env ${REMOTE}:~/${REMOTE_DIR}/.env"
-echo "  scp -i ${KEY} models/hmm/*.pkl ${REMOTE}:~/${REMOTE_DIR}/models/hmm/"
+echo "  scp -i ${KEY} .env.live ${REMOTE}:~/${REMOTE_DIR}/.env.live"
+echo "  scp -i ${KEY} .env.paper ${REMOTE}:~/${REMOTE_DIR}/.env.paper"
+echo "  scp -i ${KEY} models/hmm/*.pkl ${REMOTE}:~/${REMOTE_DIR}/hmm_models/"
