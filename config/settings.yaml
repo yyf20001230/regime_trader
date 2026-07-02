@@ -5,7 +5,7 @@ broker:
   data_feed: iex
   # OHLCV adjustment: all (split+dividend) | split | dividend | raw
   price_adjustment: all
-  symbols: [SPY, QQQ, VOO, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD, TSM, INTC]
+  symbols: [SPY, QQQ, VOO, IAU, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD, TSM, INTC]
   timeframe: 1Day
   limit_offset_pct: 0.001       # +/- 0.1% from reference for limit orders
   limit_timeout_seconds: 30
@@ -121,6 +121,23 @@ strategy:
         min_confidence: 0.35
         stability_bars: 2
         transition_size_mult: 1.0
+    # Gold ETF — full-invest hybrid, wide rebalance, no stop exits (beats B&H 2015–2026)
+    IAU:
+      allocation_mode: trend_vol_hybrid
+      vol_multiplier_turbulent: 1.0
+      vol_multiplier_moderate: 1.0
+      vol_multiplier_calm: 1.0
+      mid_vol_allocation_no_trend: 1.0
+      high_vol_allocation: 1.0
+      low_vol_allocation: 1.0
+      low_vol_leverage: 1.25
+      rebalance_threshold: 0.60
+      hmm:
+        min_confidence: 0.25
+        stability_bars: 1
+        transition_size_mult: 1.0
+      backtest:
+        use_stop_exits: false
     # High-beta growth / semis — QQQ-style aggressive hybrid
     NVDA:
       vol_multiplier_turbulent: 1.0
@@ -195,8 +212,8 @@ strategy:
 # Portfolio allocation (live multi-name sizing)
 portfolio:
   # Combined universe (defaults to broker.symbols when omitted)
-  symbols: [SPY, QQQ, VOO, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD, TSM, INTC]
-  etf_symbols: [SPY, QQQ, VOO]
+  symbols: [SPY, QQQ, VOO, IAU, AAPL, MU, MSFT, AMZN, GOOGL, NVDA, META, TSLA, AMD, TSM, INTC]
+  etf_symbols: [SPY, QQQ, VOO, IAU]
   max_exposure: 0.80
   max_single_position: 0.15       # stock per-name cap
   stock_max_single_position: 0.15
